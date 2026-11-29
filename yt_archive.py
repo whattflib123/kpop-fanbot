@@ -13,6 +13,7 @@ config.json 的 youtube_channels 裡標 "archive": true 的頻道（qwer-update 
 <YYYYMMDD>_<原標題>_<videoId>：.mp4、.info.json、.ko.srt（韓文自動字幕）、.zh_TW.srt（中文直翻）、.summary.json／.md。
 Shorts、短於 YT_ARCHIVE_MIN_SEC（預設 180）秒、會員限定不存。只做新片；舊片手動：
   docker exec -d qwer-update python yt_archive.py work <videoId>
+yt_live.py 錄好的成員直播也排進來（folder＝YT_LIVE_DIR，mp4 已在就沿用；回放沒了就私訊跳過）。
 在背景子行程跑，一次一支；首播還沒開始、自動字幕還沒產生就隔 RETRY_SEC 再試，超過 RETRY_HOURS 放棄並私訊。
 要 CLAUDE_CODE_OAUTH_TOKEN；YT_ARCHIVE=0 關閉。
 """
@@ -155,7 +156,12 @@ def step(db: sqlite3.Connection) -> None:
         elif proc.returncode == EXIT_SKIP:
             db.execute("UPDATE yt_archive SET status='skipped', note=?, updated=? WHERE uid=?", (tail[:300], now, uid))
             logging.info("YT 不存 %s：%s", title, tail)
-            if fd:
+            if fd and fd == os.environ.get("YT_LIVE_DIR"):  # yt_live 錄好的直播：回放沒了
+                mp4 = next(iter(sorted(folder.glob(f"*_{uid[3:]}.mp4"))), None)
+                _admin(send_admin, f"📼 YT 直播有錄到，但沒做統整：{title}\n{tail[:300]}\n"
+                       + (f"NAS media/{folder.name}/{mp4.name}\n" if mp4 else "")
+                       + "要統整：拿到 Mac 用 video_toolkit 跑 whisper 產字幕。")
+            elif fd:
                 _admin(send_admin, "\n".join([f"/tr 預處理跳過：{title}", *take_notes(uid[3:]), tail[:300]]))
         else:
             logging.warning("官方 YT 存檔沒完成 %s（%s）：%s", title, "稍後再試" if proc.returncode == EXIT_LATER else "失敗", tail)
@@ -226,8 +232,8 @@ def probe(url: str) -> dict:
     r = subprocess.run(["yt-dlp", "-J", "--no-warnings", "--no-playlist", url], capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         err = (r.stderr.strip().splitlines() or ["(沒有輸出)"])[-1]
-        if re.search(r"members|join this channel|Private video", err, re.I):
-            print(f"會員限定／私人影片，不存：{err}")
+        if re.search(r"members|join this channel|Private video|recording is not available|Video unavailable|removed", err, re.I):
+            print(f"會員限定／私人／已刪除影片，不存：{err}")
             sys.exit(EXIT_SKIP)
         if re.search(r"Premieres in|will begin in|live event", err, re.I):
             print(f"首播／直播還沒開始，稍後再試：{err}")
@@ -535,8 +541,9 @@ def work(vid: str, folder: Path | None = None) -> str:
     if info.get("availability") in ("subscriber_only", "premium_only", "needs_auth", "private"):
         print(f"{info['availability']}，不存")
         sys.exit(EXIT_SKIP)
+    old = next(iter(sorted(folder.glob(f"*_{vid}.mp4"))), None)  # yt_live 已經錄好的直播：沿用檔名、不重抓
     day = info.get("upload_date") or datetime.now(KST).strftime("%Y%m%d")
-    name = f"{day}_{_safe(info.get('title', ''), 50)}_{vid}"
+    name = old.stem if old else f"{day}_{_safe(info.get('title', ''), 50)}_{vid}"
     print(f"NAME {name}")
 
     j3 = download(url, folder, name)
@@ -549,8 +556,8 @@ def work(vid: str, folder: Path | None = None) -> str:
         sys.exit(EXIT_LATER)
     write_srt(folder / f"{name}.ko.srt", cues, "ko")
     info_path = folder / f"{name}.info.json"
-    if info_path.exists():
-        info = json.loads(info_path.read_text(encoding="utf-8"))
+    if info_path.exists():  # 錄直播時存的 info.json 沒有片長等欄位：以這次 probe 的為準
+        info = {**json.loads(info_path.read_text(encoding="utf-8")), **{k: v for k, v in info.items() if v is not None}}
 
     summary = folder / f"{name}.summary.json"
     if not summary.exists():
