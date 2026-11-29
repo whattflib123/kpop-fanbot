@@ -65,9 +65,10 @@ _VID = re.compile(r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([\w-]{11})")
 
 
 def scan_inbox(db: sqlite3.Connection, send_admin) -> None:
-    """/tr 預處理：Mac 的 music bot 收到 /tr 連結 → `translate.py prep` 用 ssh 在 TR_PREP_DIR/inbox/ 放 <videoId>.txt
-    （第一行連結）。這裡收進佇列，做法同官方片（下載、統整、中文外掛字幕），存到 TR_PREP_DIR。
-    已經有統整的（官方片存檔過、或之前預處理過）直接私訊大綱＋爆點。"""
+    """/tr 預處理：Mac 的 music bot 收到 /tr 連結 → `translate.py prep` 用 ssh 在 TR_PREP_DIR/inbox/ 放 <videoId>_<時間>.txt
+    （第一行「連結<TAB>附註」）。這裡收進佇列，做法同官方片（下載、統整、中文外掛字幕），存到 TR_PREP_DIR。
+    已經有統整的（官方片存檔過、或之前預處理過）直接私訊大綱＋爆點。
+    附註先記到 TR_PREP_DIR/.<videoId>.notes，私訊時附上（同一支處理中又傳別段，做完一次附全部；2026-11-29）。"""
     d = tr_dir()
     inbox = d / "inbox" if d else None
     if not inbox or not inbox.is_dir():
@@ -75,17 +76,21 @@ def scan_inbox(db: sqlite3.Connection, send_admin) -> None:
     import live_summary
     now = int(time.time())
     for f in sorted(inbox.glob("*.txt")):
-        url = (f.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[0].split("\t")[0]
+        first = (f.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[0].split("\t")
+        url, note = first[0].strip(), (first[1].strip() if len(first) > 1 else "")
         f.unlink(missing_ok=True)
         m = _VID.search(url)
         if not m:
             _admin(send_admin, f"/tr 預處理：不是 YouTube 影片連結，跳過\n{url}")
             continue
         vid = m.group(1)
+        if note:
+            with (d / f".{vid}.notes").open("a", encoding="utf-8") as nf:
+                nf.write(note + "\n")
         old = [p for base in (d, Path(os.environ["YT_ARCHIVE_DIR"])) for p in base.glob(f"*_{vid}.summary.json")]
         if old:
             logging.info("/tr 預處理：%s 已有統整，直接傳", vid)
-            live_summary.send_picks(old[0], [f"NAS media/{old[0].parent.name}/{old[0].name[:-13]}"])
+            live_summary.send_picks(old[0], [*take_notes(vid), f"NAS media/{old[0].parent.name}/{old[0].name[:-13]}"])
             continue
         row = db.execute("SELECT status FROM yt_archive WHERE uid=?", (f"yt:{vid}",)).fetchone()
         if row is None:
@@ -96,6 +101,17 @@ def scan_inbox(db: sqlite3.Connection, send_admin) -> None:
                        (now, str(d), f"yt:{vid}"))
         db.commit()
         logging.info("/tr 預處理排進佇列 %s", vid)
+
+
+def take_notes(vid: str) -> list[str]:
+    """拿走 /tr 附註（scan_inbox 記的），回私訊 footer 用的一行；沒有就空。"""
+    d = tr_dir()
+    p = d / f".{vid}.notes" if d else None
+    if not p or not p.exists():
+        return []
+    notes = [x.strip() for x in p.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+    p.unlink(missing_ok=True)
+    return ["/tr 附註：" + "；".join(notes)] if notes else []
 
 
 def enqueue(db: sqlite3.Connection, video: dict) -> None:
@@ -133,14 +149,14 @@ def step(db: sqlite3.Connection) -> None:
             logging.info("YT 存檔＋統整完成 %s", name)
             if name:
                 url = f"https://www.youtube.com/watch?v={uid[3:]}"
-                footer = [f"NAS media/{folder.name}/{name}（.mp4＋.zh_TW.srt 中文外掛字幕、.summary.md）", url]
+                footer = [*take_notes(uid[3:]), f"NAS media/{folder.name}/{name}（.mp4＋.zh_TW.srt 中文外掛字幕、.summary.md）", url]
                 if not live_summary.send_picks(folder / f"{name}.summary.json", footer):
                     _admin(send_admin, done_message(folder, name))
         elif proc.returncode == EXIT_SKIP:
             db.execute("UPDATE yt_archive SET status='skipped', note=?, updated=? WHERE uid=?", (tail[:300], now, uid))
             logging.info("YT 不存 %s：%s", title, tail)
             if fd:
-                _admin(send_admin, f"/tr 預處理跳過：{title}\n{tail[:300]}")
+                _admin(send_admin, "\n".join([f"/tr 預處理跳過：{title}", *take_notes(uid[3:]), tail[:300]]))
         else:
             logging.warning("官方 YT 存檔沒完成 %s（%s）：%s", title, "稍後再試" if proc.returncode == EXIT_LATER else "失敗", tail)
             db.execute("UPDATE yt_archive SET note=?, updated=? WHERE uid=?", (tail[:300], now, uid))
