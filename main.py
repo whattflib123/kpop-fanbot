@@ -366,7 +366,7 @@ def check_comments(db: sqlite3.Connection, artist: dict, community: dict, posts:
         db.commit()
 
 
-def _tg_preview(artist: dict, v: dict, zh: str, is_post: bool, platform: str) -> str:
+def _tg_preview(artist: dict, v: dict, zh: str, is_post: bool, platform: str, who: str | None = None) -> str:
     """推 TG 頻道時的文字（跟 send_live／send_weverse_post／send_video 同一套排版）。"""
     from notify import format_live, format_post, format_weverse_post
     tags = artist.get("hashtags")
@@ -375,7 +375,7 @@ def _tg_preview(artist: dict, v: dict, zh: str, is_post: bool, platform: str) ->
     if is_post:
         return format_weverse_post(artist["name"], v, zh, tags, platform=platform,
                                    link=v.get("url") if platform == "Instagram" else None)
-    return format_post(artist["name"], v, zh, tags)
+    return format_post(who or artist["name"], v, zh, tags)
 
 
 def run_once(db: sqlite3.Connection, dry_run: bool) -> None:
@@ -417,11 +417,16 @@ def run_once(db: sqlite3.Connection, dry_run: bool) -> None:
         ]
         communities = {f"wvp:{c['id']}": c for c in artist.get("weverse_communities", [])}
         archive_yt = {f"yt:{ch['id']}" for ch in artist.get("youtube_channels", []) if ch.get("archive")}
+        # 頻道層級：threads=false 只推 TG 不發 Threads；author＝成員個人頻道，推播寫「團名 成員 發佈了…」（2026-11-30）
+        no_threads = {f"yt:{ch['id']}" for ch in artist.get("youtube_channels", []) if ch.get("threads") is False}
+        yt_author = {f"yt:{ch['id']}": ch["author"] for ch in artist.get("youtube_channels", []) if ch.get("author")}
         # Threads 要轉發哪些平台（youtube／weverse／instagram）；沒寫 = 全部。成員留言跟著 weverse
         th_sources = set(artist.get("threads_sources") or ["youtube", "weverse", "instagram"])
         for source, label, fetch in feeds:
             # 直播通知只推 TG 頻道，不發 Threads／FB
-            threads_ok = _PLATFORM[source.split(":")[0]] in th_sources and not source.startswith("wvl:")
+            threads_ok = (_PLATFORM[source.split(":")[0]] in th_sources and not source.startswith("wvl:")
+                          and source not in no_threads)
+            who = f"{artist['name']} {yt_author[source]}" if source in yt_author else artist["name"]  # YouTube 推播開頭
             try:
                 videos = fetch()
             except instagram.Throttled as e:
@@ -456,9 +461,9 @@ def run_once(db: sqlite3.Connection, dry_run: bool) -> None:
                 except TranslateError as e:
                     item = {**v, "context": [("完整原文", text_in)]}
                     if isinstance(e, NeedsChoice) and not e.asked:  # 挑譯法訊息附「各選項最後會發出什麼」（TG 頻道版）
-                        item["previews"] = [(f"候選 {i}", _tg_preview(artist, v, c["text"], is_post, platform))
+                        item["previews"] = [(f"候選 {i}", _tg_preview(artist, v, c["text"], is_post, platform, who))
                                             for i, c in enumerate(e.candidates, 1)]
-                        item["previews"].append(("保留原文", _tg_preview(artist, v, text_in, is_post, platform)))
+                        item["previews"].append(("保留原文", _tg_preview(artist, v, text_in, is_post, platform, who)))
                     ALERT.fail(db, source, item, e)
                     continue
                 logging.info("新%s %s | %s → %s", "直播" if v.get("kind") == "live" else "貼文" if is_post else "影片", label, v["title"], zh)
@@ -472,7 +477,7 @@ def run_once(db: sqlite3.Connection, dry_run: bool) -> None:
                         msg_id = send_weverse_post(artist["name"], v, zh, artist.get("hashtags"), platform)
                         db.execute("INSERT OR REPLACE INTO tg_messages VALUES (?,?)", (v["uid"], msg_id))
                     else:
-                        send_video(artist["name"], v, zh, artist.get("hashtags"))
+                        send_video(who, v, zh, artist.get("hashtags"))
                         if source in archive_yt:
                             yt_archive.enqueue(db, v)  # 長片自動存檔＋統整＋中文外掛字幕（Shorts 跳過）
                 except Exception as e:
@@ -495,7 +500,7 @@ def run_once(db: sqlite3.Connection, dry_run: bool) -> None:
                         review.ask(db, v["uid"], parts[0], len(parts), len(v.get("photos") or []), notify_threads.TEXT_LIMIT,
                                    review_media(v) if review.enabled() else None)
                 else:
-                    th_text = format_post(artist["name"], v, zh, th_tags)
+                    th_text = format_post(who, v, zh, th_tags)
                     enqueue_threads(db, v["uid"], th_text[: notify_threads.TEXT_LIMIT],
                                     [v["thumbnail"]] if v.get("thumbnail") else None)
                 db.execute("INSERT INTO seen VALUES (?,?,?,?,?)", (v["uid"], source, v["title"], zh, int(time.time())))
