@@ -41,6 +41,7 @@ QWER Hina 在 Instagram 發佈了新貼文！📷
 - 直播回放存檔（選用）：`.env` 設 `LIVE_ARCHIVE_DIR` 就在回放出來後用 yt-dlp 存影片＋韓／繁中字幕＋info.json（`live_archive.py`），存好私訊 admin。
 - 直播統整（選用，`live_summary.py`）：回放存好後用 Claude Code（`claude -p`，要 `CLAUDE_CODE_OAUTH_TOKEN`）讀韓文字幕，在同資料夾寫 `<同檔名>.summary.json`（整場統整、話題段落、爆點的前因／爆點／後續時間＋原話直翻）和 `.summary.md`；Dockerfile 裝 ffmpeg 量音量找聲音峰值。`LIVE_SUMMARY=0` 關。
 - 官方 YT 長片存檔（選用，`yt_archive.py`）：`config.json` 的 `youtube_channels` 標 `"archive": true`、`.env` 設 `YT_ARCHIVE_DIR`（docker-compose 要掛對應 volume）→ 新長片（Shorts、短於 `YT_ARCHIVE_MIN_SEC` 秒不做）存 1080p mp4＋韓文自動字幕 `.ko.srt`＋Claude Code 產 `.summary.json／.md`＋逐句直翻 `.zh_TW.srt` 外掛字幕，做完私訊 admin 兩則（整場統整＋大綱、爆點列表，`picks_msg.py`；直播統整做完也一樣）。首播／字幕還沒好隔 30 分鐘重試，48 小時放棄。另可設 `TR_PREP_DIR`（docker-compose 掛 volume）開 /tr 預處理：`TR_PREP_DIR/inbox/<videoId>_<時間>.txt` 放「連結<TAB>附註」就照同流程（附註附在私訊最後）做任何頻道的長片（目前只有 qwer-update 用）。
+- 成員個人 YT 直播錄影（選用，`yt_live.py`）：`config.json` 的 `youtube_live_record` 列頻道（只錄影，不推頻道），`.env`／docker-compose 設 `YT_LIVE_DIR`（要掛對應 volume）→ 每輪查 `youtube.com/channel/<id>/live`，開播（canonical 變 `watch?v=` 且有 `"isLive":true`，預定直播不算）就背景 `yt-dlp --live-from-start` 從頭錄 1080p mp4＋info.json，開錄、錄好各私訊 admin。給不留回放的頻道用。有設 `YT_ARCHIVE_DIR` 的話錄好會排進 `yt_archive`（沿用已錄的 mp4）：回放還在就抓自動字幕做統整＋中文外掛字幕；回放沒了私訊「有錄到、沒做統整」。會員限定錄不了。容器重開會中斷錄影：還在播下一輪從頭重錄（最多 5 次），已下播私訊中斷，所以部署前先看 `yt_live` 表有沒有 `status='recording'`。`YT_LIVE=0` 關。
 - 統整的口味回饋（`taste.py`）：有 `data/scores/video_toolkit.csv`（剪輯自評分數）時，整理成題材偏好接在統整 prompt 後面；沒有就不加。
 
 ### Threads 發文前審核
@@ -86,6 +87,7 @@ SQLite（`data/state.db`）表：`seen`（推過的內容）、`sources`（已�
    - `hashtags`：推播最後的 hashtag，第一個也是 Threads 的主題標籤。
    - `threads_sources`：Threads 要轉發哪些平台（`youtube`／`weverse`／`instagram`），沒寫 = 全部；其他平台只推 TG，不發 Threads。成員留言算 weverse。會員限定貼文只推 TG（標「（會員限定）」），不發 Threads、不審核，底下成員留言也不發 Threads。
    - `youtube_channels[].id`：頻道 ID（`UC` 開頭）。打開頻道頁 → 檢視原始碼搜尋 `channelId`，或用 `https://www.youtube.com/@handle` 頁面的 `externalId`。小心同名的非官方頻道。
+   - `youtube_live_record[]`（選用）：`id`、`label`；開播就錄影的頻道（例如成員個人頻道），見「成員個人 YT 直播錄影」。
    - `weverse_communities[].id`：社群 ID，用網址路徑查：
      `python -c "from sources import weverse; print(weverse.community_id('qwer'))"`（`weverse.io/qwer` 的 `qwer`）。
      `notices`：`true` = 也抓官方公告。

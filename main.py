@@ -22,6 +22,7 @@ import choice
 import live_archive
 import live_summary
 import yt_archive
+import yt_live
 from sources import instagram, weverse, youtube
 
 ROOT = Path(__file__).parent
@@ -59,6 +60,7 @@ def open_db() -> sqlite3.Connection:
     live_archive.init_db(db)
     live_summary.init_db(db)
     yt_archive.init_db(db)
+    yt_live.init_db(db)  # 成員個人 YT 直播錄影
     ig_publish.init_db(db)  # IG Reels 排程發佈
     review.init_db(db)  # Threads 發文前審核
     choice.init_db(db)  # 翻不出來時私訊挑譯法
@@ -509,6 +511,10 @@ def run_once(db: sqlite3.Connection, dry_run: bool) -> None:
                 yt_archive.step(db)  # 官方 YT 長片：下載、統整、中文外掛字幕（背景一次一支）
 
     if not dry_run:
+        try:
+            yt_live.step(db)  # 成員個人 YT 直播：開播就背景錄影，錄完排 yt_archive 統整
+        except Exception as e:
+            logging.warning("YT 直播錄影檢查失敗：%s", e)
         flush_comment_digest(db)
         flush_threads(db)
         ALERT.end_round()
