@@ -96,7 +96,7 @@ SQLite（`data/state.db`）表：`seen`（推過的內容）、`sources`（已�
      留言格式：一律彙整成「成員 留言」「成員 回粉絲」各一則（見上面 Weverse 成員留言那段）。
    - `instagram_accounts[]`：`username`、`author`（推播顯示的名字）、`label`（log 用）。對方必須是專業／創作者帳號。
    - 不要的來源整段刪掉即可。
-3. 改 `glossary.json`：團名、成員名、粉絲名的固定譯名（原文 → 譯名）。Weverse 貼文作者名會用 Weverse 官方名，不用另外設。
+3. 改 `glossary.json`：團名、成員名、粉絲名的固定譯名（原文 → 譯名）。Weverse 貼文作者名會用 Weverse 官方名，不用另外設。成員韓文本名也要加（全名＋名字單獨，例：노유나、유나 → A-na）：粉絲留言常直接叫本名，沒設會原樣留韓文。
 4. 照下面「設定」填 `.env`。
 5. 先 `python main.py --dry-run` 看抓到什麼，再部署。
 
