@@ -498,13 +498,15 @@ def format_weverse_comment(comments: list[dict], zh_bodies: list[str | None],
     return text[:limit]
 
 
-def format_comment_digest(items: list[dict], limit: int) -> list[dict]:
+def format_comment_digest(items: list[dict], limit: int, emoji: dict | None = None) -> list[dict]:
     """成員留言彙整（同一篇貼文一段時間內的全部成員留言，依時間排序）→ 一則或多則純文字（每則不超過 limit）。
 
     items 每筆：{"comment": weverse 留言, "zh": 譯文, "zh_reply_to": 被回覆那句譯文, "zh_nickname": 粉絲暱稱譯文或 None}。
-    分兩則（使用者 2026-11-26 決定）：「成員 留言（n 則）」（自己直接留言、回成員）和「成員 回粉絲（n 則）」各自一則，每段用「・」條列。
+    分兩則（使用者 2026-11-26 決定）：「成員 留言（n 則）」（自己直接留言、回成員）和「成員 回粉絲（n 則）」各自一則。
+    格式（使用者 2026-11-30）：留言每段「▸ 」開頭、段落間空一行；回粉絲「💬 粉絲：原句」下面接「名字愛心：回覆」
+    （emoji＝config 的 member_emoji，成員名 → 愛心；沒設的成員只寫名字），同一位成員連回幾句每句都寫名字。
     回傳 [{"key": "own"／"fan", "uids": 這則含的留言 uid, "parts": 文字（超過 limit 才切多段，標題加（i/N））}]，沒內容的那則不回。
-    回覆別人的段落：「・粉絲（或成員名）：被回覆譯文」下面接「　↳ 回覆譯文」；同一位成員連回同一則同一段、被回覆那句只出現一次；
+    回覆別人的段落：被回覆那句下面接回覆；回同一則的（不管幾位成員）同一段、被回覆那句只出現一次；
     回覆同一份彙整裡的留言 → 接在那段底下。只有一位成員時不重複寫成員名（標題已有）。
     """
     authors = list(dict.fromkeys(it["comment"]["author"] for it in items))
@@ -517,27 +519,33 @@ def format_comment_digest(items: list[dict], limit: int) -> list[dict]:
         body = it.get("zh") or c["body"]
         said = body if solo else f"{c['author']}：{body}"
         parent = f"wvc:{rt['id']}" if rt and rt.get("id") else None
-        same = (c["author"], rt["id"]) if parent else None
+        same = ("rt", rt["id"]) if parent else None  # 回同一則（不管哪位成員）併成一段，每句前面有名字分得出誰回的
         i = where.get(parent) if parent in where else where.get(same)
         if i is None:
             if rt:
                 who = rt.get("author") or (f"粉絲（{it['zh_nickname']}）" if it.get("zh_nickname") else "粉絲")
-                blocks.append({"fan": not rt.get("author"), "head": f"{who}：{it.get('zh_reply_to') or rt['body']}", "lines": []})
+                blocks.append({"fan": not rt.get("author"), "head": f"{who}：{it.get('zh_reply_to') or rt['body']}", "lines": [], "said": []})
             else:
-                blocks.append({"fan": False, "head": None, "lines": []})
+                blocks.append({"fan": False, "head": None, "lines": [], "said": []})
             i = len(blocks) - 1
         blocks[i]["lines"].append(said)
+        blocks[i]["said"].append((c["author"], body))
         where[c["uid"]] = i
         if same:
             where.setdefault(same, i)
 
+    emoji = emoji or {}
+
     def render(bk: dict) -> str:
+        if bk["fan"]:  # 💬 粉絲：原句／名字愛心：回覆（每句都寫名字，一眼看出誰回的）
+            return "\n".join([f"💬 {bk['head']}".replace("\n", "\n　")] +
+                             [f"{a}{emoji.get(a, '')}：{x}".replace("\n", "\n　") for a, x in bk["said"]])
         if bk["head"]:
             first, rest = bk["head"], bk["lines"]
         else:
             first, rest = bk["lines"][0], bk["lines"][1:]
         # 多行留言（例如選項 1) 2) 3)）第二行起縮排對齊，不跟條列混在一起
-        return "\n".join([f"・{first}".replace("\n", "\n　")] + [f"　↳ {x}".replace("\n", "\n　　") for x in rest])
+        return "\n".join([f"▸ {first}".replace("\n", "\n　")] + [f"　↳ {x}".replace("\n", "\n　　") for x in rest])
 
     out = []
     for key, fan in (("own", False), ("fan", True)):
@@ -549,7 +557,7 @@ def format_comment_digest(items: list[dict], limit: int) -> list[dict]:
         title = f"{'、'.join(who)} {'回粉絲' if fan else '留言'}" + (f"（{len(uids)} 則）" if len(uids) > 1 else "")
         cap = limit - len(title) - 12  # 12 給「（i/N）」和換行
         parts: list[str] = []
-        sep = "\n\n" if fan else "\n"  # 回粉絲每組對話之間空一行（使用者 2026-11-26）
+        sep = "\n\n"  # 每段之間空一行（回粉絲 2026-11-26、留言 2026-11-30）
         for bk in bks:
             txt = _clip(render(bk), cap)
             if parts and len(parts[-1]) + len(sep) + len(txt) <= cap:

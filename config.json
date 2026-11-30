@@ -2,6 +2,7 @@
   "artists": [
     {
       "name": "QWER",
+      "member_emoji": {"Chodan": "🤍", "Magenta": "🩷", "Hina": "🩵", "Siyeon": "💚"},
       "hashtags": ["#QWER", "#큐더블유이알"],
       "threads_sources": ["youtube", "weverse", "instagram"],
       "youtube_channels": [
