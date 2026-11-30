@@ -178,7 +178,7 @@ def flush_threads(db: sqlite3.Connection) -> None:
         review.mark_posted(db, uid, media_id)
 
 
-COMMENT_DIGEST_HOURS = float(os.environ.get("COMMENT_DIGEST_HOURS", "2"))  # 同一篇最後一則成員留言之後安靜多久發彙整
+COMMENT_DIGEST_HOURS = float(os.environ.get("COMMENT_DIGEST_HOURS", "0.75"))  # 同一篇最後一則成員留言之後安靜多久發彙整
 TG_TEXT_LIMIT = 4000  # TG 單則 4096 字，留點空間給 HTML escape
 
 
@@ -192,6 +192,8 @@ def flush_comment_digest(db: sqlite3.Connection) -> None:
     同一篇貼文最後一則成員留言之後安靜 COMMENT_DIGEST_HOURS，「留言」「回粉絲」各一則：TG 掛在原貼文推播底下，Threads 發成原貼文的回覆。
     超過字數上限才切成多則（TG 4000、Threads 500，第 2 則起接在前一則底下）。"""
     from notify import format_comment_digest, send_weverse_comment
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    emoji = {k: v for a in config.get("artists", []) for k, v in (a.get("member_emoji") or {}).items()}
     cutoff = time.time() - COMMENT_DIGEST_HOURS * 3600
     posts = db.execute("SELECT post_uid FROM comment_digest GROUP BY post_uid HAVING MAX(created) <= ?", (cutoff,)).fetchall()
     for (post_uid,) in posts:
@@ -200,7 +202,7 @@ def flush_comment_digest(db: sqlite3.Connection) -> None:
         row = db.execute("SELECT message_id FROM tg_messages WHERE uid=?", (post_uid,)).fetchone()
         tg_ids: dict[str, int] = {}
         try:
-            for sec in format_comment_digest(items, TG_TEXT_LIMIT):  # 留言、回粉絲各一則，都掛在原貼文推播底下
+            for sec in format_comment_digest(items, TG_TEXT_LIMIT, emoji):  # 留言、回粉絲各一則，都掛在原貼文推播底下
                 prev = row[0] if row else None
                 for part in sec["parts"]:
                     prev = send_weverse_comment(part, prev)
@@ -211,7 +213,7 @@ def flush_comment_digest(db: sqlite3.Connection) -> None:
             continue
         if not items[0].get("membership_only"):  # 會員限定貼文沒發 Threads，底下留言也不發
             # uid 用 wvc: 開頭：前一則沒發上 Threads 時 flush_threads 會連後面的一起略過，不會變成單獨一篇
-            for sec in format_comment_digest(items, notify_threads.TEXT_LIMIT - SEQ_RESERVE):
+            for sec in format_comment_digest(items, notify_threads.TEXT_LIMIT - SEQ_RESERVE, emoji):
                 base, prev_uid = f"wvc:digest:{post_uid}:{sec['key']}:{sec['uids'][0]}", post_uid
                 for i, part in enumerate(sec["parts"], start=1):
                     uid = base if i == 1 else f"{base}#{i}"
