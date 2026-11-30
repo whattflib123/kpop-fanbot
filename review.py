@@ -3,7 +3,7 @@
 流程：
 1. 新貼文排進 threads_queue 後，私訊預覽＋按鈕「發佈／加評論／略過」（threads_review 記 asked）。
 2. 使用者按鈕 → callback：
-   - 發佈：approved，下輪 flush 直接發。
+   - 發佈：approved，叫醒主迴圈馬上跑一輪 flush 發出去（不等 POLL_SECONDS）。
    - 加評論：await_comment，請使用者回一段文字；收到後把評論放在貼文最前面，轉 approved。
    - 略過：skipped，從佇列刪掉這篇和它的續段；之後這篇底下的成員留言也不發。
    - ✏️ 改寫：bot 傳整篇草稿（點一下可複製），使用者回覆改好的全文 → 照這版發（超過 500 字自動切段接回覆），轉 approved。
@@ -28,6 +28,7 @@ import notify_threads
 
 STATES = ("asked", "await_comment", "await_rewrite", "approved", "skipped")
 PENDING = ("asked", "await_comment", "await_rewrite")  # 還在等使用者
+_wake = False  # 剛核准（發佈／加評論／改寫）：wait 提早結束，主迴圈馬上跑一輪發出去
 SEPARATOR = "——— 以下為翻譯 ———"  # 使用者評論和譯文之間
 FLAGS = {"nohead": "去標題", "conly": "只發評論", "nosep": "拿掉分隔線"}
 
@@ -151,7 +152,7 @@ def wait(db: sqlite3.Connection, seconds: float) -> None:
         return
     while True:
         remain = deadline - time.time()
-        if remain <= 0 or choice.take_wake():  # 剛挑完譯法：馬上跑下一輪推出去
+        if remain <= 0 or choice.take_wake() or take_wake():  # 剛挑完譯法／剛核准 Threads：馬上跑下一輪推出去
             return
         bot_watchdog.kick()
         try:
@@ -159,6 +160,18 @@ def wait(db: sqlite3.Connection, seconds: float) -> None:
         except Exception as e:
             logging.warning("讀 TG 更新失敗：%s", e)
             time.sleep(min(remain, 15))
+
+
+def take_wake() -> bool:
+    """讀完就清掉：有剛核准的審核就回 True。"""
+    global _wake
+    w, _wake = _wake, False
+    return w
+
+
+def _approve_now() -> None:
+    global _wake
+    _wake = True
 
 
 def handle_updates(db: sqlite3.Connection, timeout: int = 0) -> None:
@@ -205,8 +218,9 @@ def _on_callback(db: sqlite3.Connection, cq: dict, admin: str) -> None:
         return
     if action == "pub":
         db.execute("UPDATE threads_review SET status='approved' WHERE uid=?", (uid,))
-        notify.answer_callback(cq["id"], "下一輪發佈")
-        _edit(mid, "✅ 已核准，下一輪發佈")
+        _approve_now()
+        notify.answer_callback(cq["id"], "馬上發佈")
+        _edit(mid, "✅ 已核准，馬上發佈")
     elif action == "skip":
         db.execute("UPDATE threads_review SET status='skipped' WHERE uid=?", (uid,))
         db.execute("DELETE FROM threads_queue WHERE uid=? OR uid LIKE ?", (uid, f"{uid}#%"))
@@ -255,7 +269,8 @@ def _on_message(db: sqlite3.Connection, msg: dict) -> None:
     if status == "await_rewrite":
         db.execute("UPDATE threads_review SET status='approved', override=? WHERE uid=?", (text, uid))
         n = len(notify.split_plain(text, notify_threads.TEXT_LIMIT))
-        _edit(mid, f"✅ 已改寫，下一輪發佈" + (f"（分 {n} 段）" if n > 1 else ""))
+        _approve_now()
+        _edit(mid, f"✅ 已改寫，馬上發佈" + (f"（分 {n} 段）" if n > 1 else ""))
         logging.info("Threads 審核 %s 改寫 %d 字", uid, len(text))
         return
     body = json.loads(q[0])["text"]
@@ -265,5 +280,6 @@ def _on_message(db: sqlite3.Connection, msg: dict) -> None:
         notify.send_admin(f"評論太長（{len(text)} 字），最多 {len(text) - over} 字，請再回一次")
         return
     db.execute("UPDATE threads_review SET status='approved', comment=? WHERE uid=?", (text, uid))
-    _edit(mid, f"✅ 已加評論，下一輪發佈：\n{text}")
+    _approve_now()
+    _edit(mid, f"✅ 已加評論，馬上發佈：\n{text}")
     logging.info("Threads 審核 %s 加評論 %d 字", uid, len(text))
