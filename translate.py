@@ -29,7 +29,8 @@ LEARNED: dict[str, str] = {}    # 使用者挑過學到的詞（原文 → 譯�
 
 _COMMON_RULES = (
     "- 團名、成員名照詞彙表；表內沒有的人名保留原文或用常見譯名。\n"
-    "- 成員本名照詞彙表連括號一起寫（例：中文本名（英文名）），讓讀者知道是誰。\n"
+    "- 詞彙表的譯名直接取代原文（不留韓文、不改用漢字本名；後面黏著언니、이、아這類稱呼也一樣，例：다현언니 → Stella 姐姐），原樣照抄：有括號就連括號一起寫，沒括號就不要自己補本名、中文名或括號。\n"
+    "- 不要輸出思考過程或規則說明，只輸出譯文。\n"
     "- 保留 emoji、#hashtag、[ ] 等格式符號；歌名可保留原文並在後面括號附中文。\n"
     "- 已經是中文就原樣輸出。\n"
 )
@@ -113,8 +114,9 @@ class NeedsChoice(TranslateError):
 
 
 # 模型偶爾把自我修正混進譯文（例如「Wait, I must not add emoji… Correct output:」），原文沒有這些字才算外洩
-_LEAK = re.compile(r"(?i)\b(wait,|correct output|corrected output|i must|i should|let me|my mistake|"
-                   r"actually,|note:|translation:|output:)")
+# 2026-11-30 漏抓「Wait — rule says … The glossary maps …」：wait 後面接破折號也算
+_LEAK = re.compile(r"(?i)\b(wait\s*[,—–-]|correct output|corrected output|i must|i should|let me|my mistake|"
+                   r"actually,|note:|translation:|output:|glossary|rule says|the rule)")
 
 
 def _leaked(src: str, out: str) -> bool:
