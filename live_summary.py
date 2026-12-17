@@ -7,6 +7,7 @@
 只做新直播（live_archive 存好才排進來）；舊的要手動：
   docker exec qwer-update python live_summary.py run "<name>"      # name = 不含副檔名的存檔檔名
 在背景子行程跑，一次一場，不卡主迴圈；失敗下一輪重試，MAX_ATTEMPTS 次放棄並私訊 admin。
+訂閱額度用完（quota_reset）不算失敗次數，等重置後再繼續。
 要 CLAUDE_CODE_OAUTH_TOKEN（走訂閱）；LIVE_SUMMARY=0 關閉。
 """
 import json
@@ -41,6 +42,28 @@ TIME_NOTE = ("時間照原直播算（跟 ko_KR.vtt 一致）；回放 mp4 開�
              "剪之前用 video_toolkit `translate.py transcript` 對時（它會算 offset）")
 
 _running: dict[str, tuple[subprocess.Popen, Path]] = {}  # uid → (行程, log 檔)
+_quota_until = 0  # 訂閱額度用完：這個時間（epoch）之前不開新的統整
+
+QUOTA_RETRY = 1800  # 看不懂重置時間時，隔幾秒再試
+_QUOTA = re.compile(r"hit your .{0,40}limit|usage limit reached", re.I)
+_QUOTA_TIME = re.compile(r"resets (\d{1,2})(?::(\d\d))?\s*([ap]m) \(UTC\)", re.I)
+
+
+def quota_reset(text: str, now: float | None = None) -> int | None:
+    """claude 的錯誤是不是訂閱額度用完（例「You've hit your 5-hour limit · resets 6:50am (UTC)」）。
+    是就回傳可以再試的時間（epoch，重置後多等 1 分鐘）；不是回 None。帶日期的（週上限）看不懂，先隔 QUOTA_RETRY 再試。"""
+    if not _QUOTA.search(text):
+        return None
+    now = int(now if now is not None else time.time())
+    m = _QUOTA_TIME.search(text)
+    if not m:
+        return now + QUOTA_RETRY
+    hour = int(m[1]) % 12 + (12 if m[3].lower() == "pm" else 0)
+    t = datetime.fromtimestamp(now, timezone.utc).replace(hour=hour, minute=int(m[2] or 0), second=0)
+    at = int(t.timestamp())
+    if at < now - 3600:  # 已經過了很久＝明天的；剛過（重置時間附近的舊訊息）就馬上再試
+        at += 86400
+    return max(at, now) + 60
 
 
 def enabled() -> bool:
@@ -65,6 +88,7 @@ def step(db: sqlite3.Connection) -> None:
     """每輪呼叫：收跑完的、有待做的就開一個背景子行程。"""
     if not enabled():
         return
+    global _quota_until
     from notify import send_admin
 
     folder = Path(os.environ["LIVE_ARCHIVE_DIR"])
@@ -82,6 +106,13 @@ def step(db: sqlite3.Connection) -> None:
             send_picks(folder / f"{name}.summary.json", [f"NAS media/weverse_live/{name}"])
         else:
             tail = (out.strip().splitlines() or ["(沒有輸出)"])[-1]
+            until = quota_reset(tail, now)
+            if until:  # 額度用完不算失敗：次數退回，等重置
+                _quota_until = until
+                db.execute("UPDATE live_summary SET attempts=?, updated=? WHERE uid=?", (max(0, attempts - 1), now, uid))
+                db.commit()
+                logging.warning("直播統整暫停 %s：訂閱額度用完，%d 分鐘後再試（不算失敗）：%s", name, (until - now) // 60, tail)
+                continue
             logging.warning("直播統整失敗 %s（第 %d 次）：%s", name, attempts, tail)
             if attempts >= MAX_ATTEMPTS:
                 db.execute("UPDATE live_summary SET status='failed', updated=? WHERE uid=?", (now, uid))
@@ -91,7 +122,7 @@ def step(db: sqlite3.Connection) -> None:
                     logging.warning("統整失敗通知沒送出：%s", e)
         db.commit()
 
-    if _running:
+    if _running or now < _quota_until:
         return
     row = db.execute("SELECT uid, name, attempts FROM live_summary WHERE status='pending' ORDER BY updated").fetchone()
     if not row:
