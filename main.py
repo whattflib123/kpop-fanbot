@@ -250,7 +250,8 @@ class TranslateAlert:
 
     def fail(self, db: sqlite3.Connection, source: str, item: dict, err: Exception) -> None:
         """記一次失敗；到 TRANSLATE_MAX_ATTEMPTS 次就放棄（記 seen、不推）並私訊。
-        翻不出來（NeedsChoice）不算失敗：私訊候選讓使用者挑，一直等到挑好。"""
+        翻不出來（NeedsChoice）不算失敗：私訊候選讓使用者挑，一直等到挑好。
+        訂閱額度用完也不計次數：一直等到額度重置。"""
         from translate import NeedsChoice
         uid = item["uid"]
         if isinstance(err, NeedsChoice):
@@ -264,8 +265,9 @@ class TranslateAlert:
             return
         max_attempts = int(os.environ.get("TRANSLATE_MAX_ATTEMPTS", "12"))
         row = db.execute("SELECT attempts FROM translate_fail WHERE uid=?", (uid,)).fetchone()
-        attempts = (row[0] if row else 0) + 1
-        if attempts >= max_attempts:
+        quota = live_summary.quota_reset(str(err)) is not None
+        attempts = (row[0] if row else 0) + (0 if quota else 1)
+        if not quota and attempts >= max_attempts:
             logging.warning("翻譯失敗 %d 次，放棄 %s：%s", attempts, uid, err)
             db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?,?,?)",
                        (uid, source, item.get("title", "")[:80], None, int(time.time())))
@@ -275,11 +277,11 @@ class TranslateAlert:
             return
         db.execute("INSERT OR REPLACE INTO translate_fail VALUES (?,?)", (uid, attempts))
         db.commit()
-        logging.warning("翻譯失敗（第 %d 次），%s 暫不推播、下輪重試：%s", attempts, uid, err)
+        logging.warning("翻譯失敗（%s），%s 暫不推播、下輪重試：%s", "額度用完，不計次數" if quota else f"第 {attempts} 次", uid, err)
         if not self.failing:
             self.failing = True
             self._send(f"⚠️ {bot_name()} 翻譯失敗，新內容暫停推播，每 {os.environ.get('POLL_SECONDS', '300')} 秒重試，"
-                       f"同一則最多 {max_attempts} 次。\n原因：{str(err)[:300]}\n恢復後會自動補推。")
+                       + ("等額度重置，不會放棄。" if quota else f"同一則最多 {max_attempts} 次。") + f"\n原因：{str(err)[:300]}\n恢復後會自動補推。")
 
     def clear(self, db: sqlite3.Connection, uid: str) -> None:
         self.round_ok = True
